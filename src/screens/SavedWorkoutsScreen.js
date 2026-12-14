@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, ActivityIndicator,
+  View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, ActivityIndicator, Platform,
 } from 'react-native';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { Ionicons } from '@expo/vector-icons';
 import { db } from '../../firebase';
 import {
@@ -26,6 +27,11 @@ function formatDate(ts) {
 
 export default function SavedWorkoutsScreen({ navigation }) {
   const { user } = useAuth();
+  // On iPhone the header floats over the page, so push this screen's content
+  // (the tab row) down by the header height. Not needed on Android.
+  const headerHeight = useHeaderHeight();
+  // Only iOS 26+ floats the header over the page; older iPhones already leave room.
+  const topInset = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26 ? headerHeight : 0;
   const [tab, setTab] = useState(0);
   const [bookmarks, setBookmarks] = useState([]);
   const [assigned, setAssigned] = useState([]);
@@ -63,7 +69,7 @@ export default function SavedWorkoutsScreen({ navigation }) {
         onPress: async () => {
           await guardedSave(
             () => deleteDoc(doc(db, 'savedWorkouts', item.id)),
-            { what: 'removal', onRetry: () => confirmDelete(item) }
+            { what: 'removal', onRetry: () => confirmDelete(item), retryKey: `savedWorkoutRemove:${item.id}` } // deletes are safe to repeat; no typed input, so no draft
           );
         },
       },
@@ -123,7 +129,7 @@ export default function SavedWorkoutsScreen({ navigation }) {
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: topInset }]}>
       {/* Tabs */}
       <View style={styles.tabRow}>
         {TABS.map((label, i) => (

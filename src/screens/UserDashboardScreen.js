@@ -9,7 +9,7 @@ import {
   collection, query, where, onSnapshot, doc, setDoc,
 } from 'firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, getAuth } from '../context/AuthContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { getLastBodyEditDate, formatLastEdited } from '../utils';
@@ -337,10 +337,20 @@ export default function UserDashboardScreen({ navigation }) {
     }
   }
 
+  // True if this person signed in with Apple or Google (they have no password).
+  const isSocialUser = (() => {
+    if (user?.authProvider) return user.authProvider === 'apple' || user.authProvider === 'google';
+    const providers = getAuth().currentUser?.providerData || [];
+    return providers.length > 0 && !providers.some((p) => p.providerId === 'password');
+  })();
+
   function handleDeleteAccount() {
-    if (!deletePw) { Alert.alert('Error', 'Enter your password to confirm'); return; }
+    if (!isSocialUser && !deletePw) { Alert.alert('Error', 'Enter your password to confirm'); return; }
     Alert.alert(
       'Delete Account',
+      (isSocialUser
+        ? 'You signed in with Apple or Google, so no password is needed. For security you must have signed in within the last few minutes - if not, you will be asked to sign out and back in first.\n\n'
+        : '') +
       'This permanently deletes your account, your profile, and every session and saved workout tied to it.\n\nThis cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
@@ -350,7 +360,7 @@ export default function UserDashboardScreen({ navigation }) {
           onPress: async () => {
             setSettingsSaving(true);
             try {
-              await deleteAccount(deletePw);
+              await deleteAccount(isSocialUser ? '' : deletePw);
               // No success alert: the account is gone, so the navigator drops
               // back to the auth stack and this screen unmounts underneath it.
             } catch (e) {
@@ -827,11 +837,13 @@ export default function UserDashboardScreen({ navigation }) {
                   <Text style={styles.settingsLabel}>Email</Text>
                   <Text style={styles.settingsValue}>{user.email}</Text>
                 </View>
-                <TouchableOpacity style={styles.settingsBtn} onPress={() => setSettingsView('password')}>
-                  <Ionicons name="lock-closed-outline" size={18} color={COLORS.text} />
-                  <Text style={styles.settingsBtnText}>Change Password</Text>
-                  <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
-                </TouchableOpacity>
+                {!isSocialUser && (
+                  <TouchableOpacity style={styles.settingsBtn} onPress={() => setSettingsView('password')}>
+                    <Ionicons name="lock-closed-outline" size={18} color={COLORS.text} />
+                    <Text style={styles.settingsBtnText}>Change Password</Text>
+                    <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity style={styles.settingsBtn} onPress={connectSteps}>
                   <Ionicons
                     name={stepsAuthorized ? 'checkmark-circle' : 'fitness-outline'}
@@ -861,15 +873,20 @@ export default function UserDashboardScreen({ navigation }) {
                   Deleting your account permanently removes your profile, your training
                   sessions, and your saved workouts. This cannot be undone.
                 </Text>
-                <Text style={styles.fieldLabel}>Password</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Enter your password to confirm"
-                  placeholderTextColor={COLORS.textMuted}
-                  value={deletePw}
-                  onChangeText={setDeletePw}
-                  secureTextEntry
-                />
+                {/* Apple/Google users have no password, so no password box. */}
+                {!isSocialUser && (
+                  <>
+                    <Text style={styles.fieldLabel}>Password</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Enter your password to confirm"
+                      placeholderTextColor={COLORS.textMuted}
+                      value={deletePw}
+                      onChangeText={setDeletePw}
+                      secureTextEntry
+                    />
+                  </>
+                )}
                 <TouchableOpacity
                   style={[styles.deleteBtn, settingsSaving && { opacity: 0.5 }]}
                   onPress={handleDeleteAccount}

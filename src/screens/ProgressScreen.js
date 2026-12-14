@@ -226,6 +226,7 @@ export default function ProgressScreen({ route, navigation }) {
 
   return (
     <ScrollView
+      contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
       style={styles.container}
       contentContainerStyle={{ paddingBottom: 40 }}
       keyboardShouldPersistTaps="handled"

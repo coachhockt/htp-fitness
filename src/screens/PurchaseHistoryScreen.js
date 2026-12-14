@@ -13,6 +13,7 @@ import { getSessionsRemaining } from '../utils';
 import { handledNoAccess } from '../access';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { guardedSave, withTimeout, SAVE_TIMEOUT_MS } from '../saveGuard';
+import { canViewClient, readClientSnap, NoAccessView } from '../ownership';
 
 export default function PurchaseHistoryScreen({ route, navigation }) {
   const { clientId } = route.params;
@@ -20,6 +21,8 @@ export default function PurchaseHistoryScreen({ route, navigation }) {
   const { user } = useAuth();
   const [client, setClient] = useState(null);
   const [loading, setLoading] = useState(true);
+  // True when the signed-in user is not allowed to see this client.
+  const [noAccess, setNoAccess] = useState(false);
 
   const [fromDate, setFromDate] = useState(null);
   const [toDate, setToDate] = useState(null);
@@ -42,9 +45,16 @@ export default function PurchaseHistoryScreen({ route, navigation }) {
   useEffect(() => {
     (async () => {
       const [clientSnap, userSnap] = await Promise.all([
-        getDoc(doc(db, 'clients', clientId)),
-        getDoc(doc(db, 'users', clientId)),
+        readClientSnap(getDoc(doc(db, 'clients', clientId))),
+        getDoc(doc(db, 'users', clientId)).catch(() => ({ exists: () => false })),
       ]);
+      // Ownership check: only the admin, the client themselves, or the
+      // client's own trainer may see this screen.
+      if (!canViewClient(user, clientSnap.exists() ? clientSnap.data() : null, clientId)) {
+        setNoAccess(true);
+        setLoading(false);
+        return;
+      }
       if (clientSnap.exists()) {
         setClient({ id: clientSnap.id, ...clientSnap.data() });
       } else if (userSnap.exists()) {
@@ -303,9 +313,12 @@ export default function PurchaseHistoryScreen({ route, navigation }) {
     );
   }
 
+  if (noAccess) return <NoAccessView />;
+
   return (
     <View style={styles.container}>
       <FlatList
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         data={filteredPurchases}
         keyExtractor={item => String(item._originalIndex)}
         ListHeaderComponent={

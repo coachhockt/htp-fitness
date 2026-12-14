@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, ActivityIndicator,
-  Modal, Pressable, ScrollView,
+  Modal, Pressable, ScrollView, Platform,
 } from 'react-native';
 import { db } from '../../firebase';
 import { collection, onSnapshot, doc, updateDoc } from 'firebase/firestore';
+import { useHeaderHeight } from '@react-navigation/elements';
 import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { guardedSave } from '../saveGuard';
@@ -35,6 +36,11 @@ function formatSignupDate(iso) {
 
 export default function AdminScreen() {
   const { user } = useAuth();
+  // On iPhone the header floats over the page, so push this screen's content
+  // (the tab strip) down by the header height. Not needed on Android.
+  const headerHeight = useHeaderHeight();
+  // Only iOS 26+ floats the header over the page; older iPhones already leave room.
+  const topInset = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26 ? headerHeight : 0;
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('inPerson'); // 'inPerson' | 'online' | 'inactive'
@@ -57,13 +63,15 @@ export default function AdminScreen() {
     await guardedSave(() => updateDoc(doc(db, 'users', userId), {
       category: newCategory,
       status: newCategory === 'inactive' ? 'inactive' : 'active',
-    }), { what: 'category change', onRetry: () => moveTo(userId, newCategory) });
+    // Setting a fixed value is safe to repeat, so it can auto-retry when back online.
+    // (No typed input here, so no draft is needed.)
+    }), { what: 'category change', onRetry: () => moveTo(userId, newCategory), retryKey: `admin:category:${userId}` });
   }
 
   async function dismissNew(userId) {
     await guardedSave(
       () => updateDoc(doc(db, 'users', userId), { isNew: false }),
-      { what: 'change' }
+      { what: 'change', retryKey: `admin:dismissNew:${userId}` } // sets isNew=false: safe to repeat
     );
   }
 
@@ -91,7 +99,7 @@ export default function AdminScreen() {
   const visible = users.filter(u => getCategory(u) === tab);
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: topInset }]}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}

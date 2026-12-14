@@ -11,12 +11,15 @@ import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { getLastBodyEditDate, formatLastEdited } from '../utils';
 import { guardedSave } from '../saveGuard';
+import { canViewClient, readClientSnap, NoAccessView } from '../ownership';
 
 export default function ClientProfileScreen({ route, navigation }) {
   const { clientId } = route.params;
   const { user } = useAuth();
   const [client, setClient] = useState(null);
   const [loading, setLoading] = useState(true);
+  // True when the signed-in user is not allowed to see this client.
+  const [noAccess, setNoAccess] = useState(false);
   const [profileModal, setProfileModal] = useState(false);
   const [bodyModal, setBodyModal] = useState(false);
   const [notesModal, setNotesModal] = useState(false);
@@ -32,9 +35,16 @@ export default function ClientProfileScreen({ route, navigation }) {
   useEffect(() => {
     (async () => {
       const [clientSnap, userSnap] = await Promise.all([
-        getDoc(doc(db, 'clients', clientId)),
-        getDoc(doc(db, 'users', clientId)),
+        readClientSnap(getDoc(doc(db, 'clients', clientId))),
+        getDoc(doc(db, 'users', clientId)).catch(() => ({ exists: () => false })),
       ]);
+      // Ownership check: only the admin, the client themselves, or the
+      // client's own trainer may see this screen.
+      if (!canViewClient(user, clientSnap.exists() ? clientSnap.data() : null, clientId)) {
+        setNoAccess(true);
+        setLoading(false);
+        return;
+      }
       if (clientSnap.exists()) {
         setClient({ id: clientSnap.id, ...clientSnap.data() });
       } else if (userSnap.exists()) {
@@ -165,6 +175,8 @@ export default function ClientProfileScreen({ route, navigation }) {
     );
   }
 
+  if (noAccess) return <NoAccessView />;
+
   if (!client) {
     return (
       <View style={styles.loadingContainer}>
@@ -180,7 +192,7 @@ export default function ClientProfileScreen({ route, navigation }) {
 
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
         {/* Header */}
         <View style={styles.headerCard}>
           <View style={styles.avatar}>

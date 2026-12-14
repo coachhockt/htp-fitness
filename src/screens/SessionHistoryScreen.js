@@ -5,10 +5,12 @@ import {
 } from 'react-native';
 import { db } from '../../firebase';
 import {
-  collection, query, where, orderBy, onSnapshot, doc, deleteDoc,
+  collection, query, where, orderBy, onSnapshot, doc, deleteDoc, getDoc,
 } from 'firebase/firestore';
+import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { guardedSave } from '../saveGuard';
+import { canViewClient, readClientSnap, NoAccessView } from '../ownership';
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 const PAGE_SIZE = 10;
@@ -22,8 +24,34 @@ export default function SessionHistoryScreen({ route, navigation }) {
   const [showFromPicker, setShowFromPicker] = useState(false);
   const [showToPicker, setShowToPicker] = useState(false);
   const [filtering, setFiltering] = useState(false);
+  const { user } = useAuth();
+  // 'checking' until we know, then 'ok' or 'denied'. Sessions only load on 'ok'.
+  const [access, setAccess] = useState('checking');
+
+  // Ownership check: only the admin, the client themselves, or the client's
+  // own trainer may see this client's session history.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let ok = false;
+      try {
+        // Admin and the client themselves need no lookup.
+        if (user?.role === 'admin' || user?.uid === clientId) {
+          ok = canViewClient(user, null, clientId);
+        } else {
+          const snap = await readClientSnap(getDoc(doc(db, 'clients', clientId)));
+          ok = canViewClient(user, snap.exists() ? snap.data() : null, clientId);
+        }
+      } catch (e) {
+        ok = false;
+      }
+      if (!cancelled) setAccess(ok ? 'ok' : 'denied');
+    })();
+    return () => { cancelled = true; };
+  }, [clientId, user?.uid]);
 
   useEffect(() => {
+    if (access !== 'ok') return;
     const q = query(
       collection(db, 'sessions'),
       where('clientId', '==', clientId),
@@ -32,7 +60,7 @@ export default function SessionHistoryScreen({ route, navigation }) {
     return onSnapshot(q, (snap) => {
       setSessions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     });
-  }, [clientId]);
+  }, [clientId, access]);
 
   function formatDate(ts) {
     if (!ts) return 'In progress';
@@ -112,9 +140,12 @@ export default function SessionHistoryScreen({ route, navigation }) {
     setPage(0);
   }
 
+  if (access === 'denied') return <NoAccessView />;
+
   return (
     <View style={styles.container}>
       <FlatList
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         data={pagedSessions}
         keyExtractor={item => item.id}
         ListHeaderComponent={

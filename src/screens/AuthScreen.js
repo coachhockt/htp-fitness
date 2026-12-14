@@ -9,6 +9,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth, getSavedEmail } from '../context/AuthContext';
 import { FIREBASE_API_KEY } from '../../firebase';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
+import Constants from 'expo-constants';
+
+// Apple's sign-in module is loaded "safely": if it is missing (e.g. Expo Go) we
+// simply get null and the Apple button stays hidden instead of crashing.
+let AppleAuthentication = null;
+try {
+  AppleAuthentication = require('expo-apple-authentication');
+} catch (e) {
+  AppleAuthentication = null;
+}
+
+// Google sign-in can't work inside Expo Go, so hide that button there.
+const IS_EXPO_GO = Constants.appOwnership === 'expo';
 
 export default function AuthScreen() {
   const [email, setEmail] = useState('');
@@ -22,8 +35,31 @@ export default function AuthScreen() {
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
-  const { login, register } = useAuth();
+  const [socialLoading, setSocialLoading] = useState(null); // 'apple' | 'google' | null
+  const [appleAvailable, setAppleAvailable] = useState(false);
+  const { login, register, loginWithApple, loginWithGoogle } = useAuth();
   const API_KEY = FIREBASE_API_KEY;
+
+  // Show the Apple button only on iPhones that support it.
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !AppleAuthentication) return;
+    try {
+      AppleAuthentication.isAvailableAsync().then(setAppleAvailable).catch(() => {});
+    } catch (e) {}
+  }, []);
+
+  // Runs Apple/Google sign-in. Cancelling is silent; real problems show an alert.
+  async function handleSocial(kind) {
+    if (socialLoading || loading) return;
+    setSocialLoading(kind);
+    try {
+      await (kind === 'apple' ? loginWithApple() : loginWithGoogle());
+    } catch (e) {
+      Alert.alert('Sign-in failed', e.message || 'Something went wrong. Please try again.');
+    } finally {
+      setSocialLoading(null);
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -257,6 +293,55 @@ export default function AuthScreen() {
         </TouchableOpacity>
       )}
 
+      {/* Apple / Google sign-in. These skip the manual approval step.
+          Nothing here shows if neither button is available (e.g. Expo Go). */}
+      {(appleAvailable || !IS_EXPO_GO) && (
+        <View style={styles.dividerRow}>
+          <View style={styles.dividerLine} />
+          <Text style={styles.dividerText}>or</Text>
+          <View style={styles.dividerLine} />
+        </View>
+      )}
+
+      {appleAvailable && AppleAuthentication && (
+        <View style={styles.appleWrap} pointerEvents={socialLoading || loading ? 'none' : 'auto'}>
+          {socialLoading === 'apple' ? (
+            <View style={styles.socialBusy}>
+              <ActivityIndicator color="#000" />
+            </View>
+          ) : (
+            <AppleAuthentication.AppleAuthenticationButton
+              buttonType={
+                isLogin
+                  ? AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN
+                  : AppleAuthentication.AppleAuthenticationButtonType.SIGN_UP
+              }
+              buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.WHITE}
+              cornerRadius={12}
+              style={styles.appleButton}
+              onPress={() => handleSocial('apple')}
+            />
+          )}
+        </View>
+      )}
+
+      {!IS_EXPO_GO && (
+        <TouchableOpacity
+          style={styles.googleButton}
+          onPress={() => handleSocial('google')}
+          disabled={!!socialLoading || loading}
+        >
+          {socialLoading === 'google' ? (
+            <ActivityIndicator color={COLORS.textBright} />
+          ) : (
+            <>
+              <Ionicons name="logo-google" size={20} color={COLORS.textBright} />
+              <Text style={styles.googleButtonText}>Continue with Google</Text>
+            </>
+          )}
+        </TouchableOpacity>
+      )}
+
       </ScrollView>
 
       <View style={styles.bottomBar}>
@@ -393,6 +478,53 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     fontSize: TYPE.heading,
     fontFamily: FONTS.extraBold,
+  },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: COLORS.border,
+  },
+  dividerText: {
+    color: COLORS.textMuted,
+    fontSize: TYPE.body,
+    fontFamily: FONTS.regular,
+    marginHorizontal: 12,
+  },
+  appleWrap: {
+    marginBottom: 12,
+  },
+  appleButton: {
+    height: 54,
+    width: '100%',
+  },
+  socialBusy: {
+    height: 54,
+    borderRadius: 12,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  googleButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    height: 54,
+    backgroundColor: COLORS.card,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    marginBottom: 8,
+  },
+  googleButtonText: {
+    color: COLORS.textBright,
+    fontSize: TYPE.heading,
+    fontFamily: FONTS.semiBold,
   },
   bottomBar: {
     paddingHorizontal: 32,

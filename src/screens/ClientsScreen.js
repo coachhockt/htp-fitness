@@ -1,16 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   TextInput, Modal, Pressable, KeyboardAvoidingView, Platform, Image, Alert,
   Keyboard, TouchableWithoutFeedback, ScrollView,
 } from 'react-native';
 import { db } from '../../firebase';
-import { collection, addDoc, query, where, onSnapshot, serverTimestamp, doc, deleteDoc, getDocs, writeBatch } from 'firebase/firestore';
+import { collection, setDoc, query, where, onSnapshot, serverTimestamp, doc, deleteDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { getSessionsRemaining } from '../utils';
-import { guardedSave } from '../saveGuard';
+import { guardedSave, saveDraft, loadDraft, clearDraft } from '../saveGuard';
 import ProfileMenu from '../components/ProfileMenu';
 
 export default function ClientsScreen({ navigation }) {
@@ -63,12 +63,65 @@ export default function ClientsScreen({ navigation }) {
     });
   }, [clients.length]);
 
+  // --- Draft for the "new client" form ------------------------------------
+  // What was typed is kept on the phone until the save is confirmed. The new
+  // client gets ONE fixed doc id (kept in the draft), so saving twice or an
+  // auto-retry overwrites the same client instead of creating a duplicate.
+  const draftKey = `htp:clientDraft:${user.uid}:new`;
+  const newIdRef = useRef(null);
+  const [draftReady, setDraftReady] = useState(false);
+
+  // On open: offer to resume an unsaved new-client form.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const d = await loadDraft(draftKey);
+      if (!cancelled && d && d.newFirst) {
+        Alert.alert(
+          'Resume unsaved client?',
+          'You have a new client that was never saved. Resume it, or discard it?',
+          [
+            { text: 'Discard', style: 'destructive', onPress: () => { clearDraft(draftKey); setDraftReady(true); } },
+            {
+              text: 'Resume',
+              onPress: () => {
+                if (d.docId) newIdRef.current = d.docId;
+                setNewFirst(d.newFirst || ''); setNewLast(d.newLast || '');
+                setNewPhone(d.newPhone || ''); setNewEmail(d.newEmail || '');
+                setNewAge(d.newAge || ''); setNewWeight(d.newWeight || '');
+                setNewFat(d.newFat || ''); setNewNote(d.newNote || '');
+                setDraftReady(true);
+                setModalVisible(true);
+              },
+            },
+          ],
+          { cancelable: false }
+        );
+        return;
+      }
+      if (!cancelled) setDraftReady(true);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Autosave the form as the user types (and clear it when the form is empty).
+  useEffect(() => {
+    if (!draftReady) return;
+    if (!newFirst.trim()) { clearDraft(draftKey); return; }
+    if (!newIdRef.current) newIdRef.current = doc(collection(db, 'clients')).id;
+    saveDraft(draftKey, { docId: newIdRef.current, newFirst, newLast, newPhone, newEmail, newAge, newWeight, newFat, newNote });
+  }, [newFirst, newLast, newPhone, newEmail, newAge, newWeight, newFat, newNote, draftReady]);
+
   async function addClient() {
     if (!newFirst.trim()) return;
     const fullName = newLast.trim()
       ? `${newFirst.trim()} ${newLast.trim()}`
       : newFirst.trim();
-    const result = await guardedSave(() => addDoc(collection(db, 'clients'), {
+    if (!newIdRef.current) newIdRef.current = doc(collection(db, 'clients')).id;
+    const clientDocId = newIdRef.current;
+    const clientDocRef = doc(db, 'clients', clientDocId);
+    // Fixed id + setDoc = safe to repeat, so it can auto-retry when back online.
+    const result = await guardedSave(() => setDoc(clientDocRef, {
       firstName: newFirst.trim(),
       lastName: newLast.trim() || null,
       name: fullName,
@@ -80,9 +133,12 @@ export default function ClientsScreen({ navigation }) {
       note: newNote.trim() || null,
       trainerId: user.uid,
       createdAt: serverTimestamp(),
-    }), { what: 'new client', onRetry: addClient });
-    // Keep the form filled on a hard failure so nothing has to be retyped.
-    if (result === 'failed' || result === 'denied') return;
+    }), { what: 'new client', onRetry: addClient, retryKey: `client:${clientDocId}`, onRetrySuccess: () => clearDraft(draftKey) });
+    // Keep the form filled (and the draft on the phone) unless it truly saved,
+    // so nothing has to be retyped.
+    if (result !== 'saved') return;
+    newIdRef.current = null;
+    clearDraft(draftKey);
     setNewFirst('');
     setNewLast('');
     setNewPhone('');
@@ -111,7 +167,7 @@ export default function ClientsScreen({ navigation }) {
               sessionsSnap.docs.forEach(d => batch.delete(d.ref));
               batch.delete(doc(db, 'clients', client.id));
               await batch.commit();
-            }, { what: 'client deletion', onRetry: () => handleDeleteClient(client) });
+            }, { what: 'client deletion', onRetry: () => handleDeleteClient(client), retryKey: `deleteClient:${client.id}` }); // deletes are safe to repeat
           },
         },
       ]

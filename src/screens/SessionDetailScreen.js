@@ -13,13 +13,28 @@ const SET_COLORS = {
 import { db } from '../../firebase';
 import { getExerciseSuggestions } from '../exercises';
 import { showNoAccess } from '../access';
-import { guardedSave } from '../saveGuard';
+import { guardedSave, saveDraft, loadDraft, clearDraft } from '../saveGuard';
 import { Ionicons } from '@expo/vector-icons';
-import { doc, getDoc, updateDoc, addDoc, deleteDoc, Timestamp, collection, query, where, getDocs, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, setDoc, deleteDoc, Timestamp, collection, query, where, getDocs, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { estimate1RM, compute1RMs, exerciseKey, titleCaseExercise, genSupersetGroupId, getSupersetLabel, cleanupOrphanGroups, moveExerciseInList } from '../utils';
 import DateTimePicker from '@react-native-community/datetimepicker';
+
+// Turn saved exercises into the string-based shape the edit form uses.
+function editableExercises(exercises) {
+  return (exercises || []).map(ex => ({
+    name: ex.name,
+    sets: ex.sets.map(s => ({
+      weight: s.weight == null ? '' : String(s.weight),
+      reps: s.reps == null ? '' : String(s.reps),
+      type: s.type || null,
+    })),
+    ...(ex.supersetGroupId ? { supersetGroupId: ex.supersetGroupId } : {}),
+    ...(ex.unit === 'seconds' ? { unit: 'seconds' } : {}),
+    ...(ex.note ? { note: ex.note } : {}),
+  }));
+}
 
 export default function SessionDetailScreen({ route, navigation }) {
   const { sessionId, savedWorkout } = route.params;
@@ -71,7 +86,8 @@ export default function SessionDetailScreen({ route, navigation }) {
     if (bookmarkDocId) {
       const result = await guardedSave(
         () => deleteDoc(doc(db, 'savedWorkouts', bookmarkDocId)),
-        { what: 'bookmark removal' }
+        // Deleting is safe to repeat, so it can auto-retry when back online.
+        { what: 'bookmark removal', retryKey: `bookmarkRemove:${bookmarkDocId}` }
       );
       if (result === 'saved') setBookmarkDocId(null);
       return;
@@ -80,9 +96,12 @@ export default function SessionDetailScreen({ route, navigation }) {
     const title = exerciseNames.length > 0
       ? exerciseNames.slice(0, 3).join(', ') + (exerciseNames.length > 3 ? '...' : '')
       : 'Workout';
-    let ref = null;
+    // Fixed doc id (one bookmark per user + session) with setDoc: tapping twice
+    // or auto-retrying just rewrites the same bookmark, never a duplicate.
+    const bookmarkId = `${user.uid}_${sessionId}`;
+    const ref = { id: bookmarkId };
     const result = await guardedSave(async () => {
-      ref = await addDoc(collection(db, 'savedWorkouts'), {
+      await setDoc(doc(db, 'savedWorkouts', bookmarkId), {
         clientId: user.uid,
         type: 'bookmark',
         sessionId,
@@ -92,7 +111,7 @@ export default function SessionDetailScreen({ route, navigation }) {
         createdAt: serverTimestamp(),
         note: null,
       });
-    }, { what: 'bookmark' });
+    }, { what: 'bookmark', retryKey: `bookmarkAdd:${bookmarkId}` });
     if (result === 'saved' && ref) setBookmarkDocId(ref.id);
   }
 
@@ -148,6 +167,50 @@ export default function SessionDetailScreen({ route, navigation }) {
     return getExerciseSuggestions(text, pastExercises);
   }
 
+  // --- Draft for session edits ---------------------------------------------
+  // While editing, the edits are mirrored to the phone so a failed/unsent save
+  // (or a closed app) doesn't lose them. Cleared on a confirmed save or Cancel.
+  const draftKey = sessionId && user?.uid ? `htp:sessionDetailDraft:${user.uid}:${sessionId}` : null;
+  const draftCheckedRef = React.useRef(false);
+
+  // Once the session has loaded, offer to resume an unsaved edit.
+  useEffect(() => {
+    if (!draftKey || !session || session._isSaved || draftCheckedRef.current) return;
+    draftCheckedRef.current = true;
+    (async () => {
+      const d = await loadDraft(draftKey);
+      if (!d || !Array.isArray(d.editExercises) || d.editExercises.length === 0) return;
+      Alert.alert(
+        'Resume unsaved edits?',
+        'You have edits to this session that were never saved. Resume them, or discard?',
+        [
+          { text: 'Discard', style: 'destructive', onPress: () => clearDraft(draftKey) },
+          {
+            text: 'Resume',
+            onPress: () => {
+              setEditDate(d.editDate ? new Date(d.editDate) : new Date());
+              setEditExercises(d.editExercises);
+              setEditing(true);
+            },
+          },
+        ],
+        { cancelable: false }
+      );
+    })();
+  }, [session, draftKey]);
+
+  // Autosave edits while in edit mode.
+  useEffect(() => {
+    if (!draftKey || !editing || !editDate || !session) return;
+    // Only keep a draft if something differs from the loaded session.
+    const sd = session.date?.toDate ? session.date.toDate() : new Date(session.date);
+    const unchanged =
+      editDate.getTime() === sd.getTime() &&
+      JSON.stringify(editExercises) === JSON.stringify(editableExercises(session.exercises));
+    if (unchanged) { clearDraft(draftKey); return; }
+    saveDraft(draftKey, { editDate: editDate.toISOString(), editExercises });
+  }, [editing, editDate, editExercises, draftKey, session]);
+
   if (!session) return (
     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.background }}>
       <ActivityIndicator size="large" color={COLORS.accent} />
@@ -189,23 +252,12 @@ export default function SessionDetailScreen({ route, navigation }) {
 
   function startEditing() {
     setEditDate(toDate(session.date));
-    setEditExercises(
-      session.exercises.map(ex => ({
-        name: ex.name,
-        sets: ex.sets.map(s => ({
-          weight: s.weight == null ? '' : String(s.weight),
-          reps: s.reps == null ? '' : String(s.reps),
-          type: s.type || null,
-        })),
-        ...(ex.supersetGroupId ? { supersetGroupId: ex.supersetGroupId } : {}),
-        ...(ex.unit === 'seconds' ? { unit: 'seconds' } : {}),
-        ...(ex.note ? { note: ex.note } : {}),
-      }))
-    );
+    setEditExercises(editableExercises(session.exercises));
     setEditing(true);
   }
 
   function cancelEditing() {
+    if (draftKey) clearDraft(draftKey);
     setEditing(false);
   }
 
@@ -365,10 +417,13 @@ export default function SessionDetailScreen({ route, navigation }) {
       date: Timestamp.fromDate(parsedDate),
       exercises: cleaned,
       estimated1RMs: e1rms.map(e => ({ name: e.name, value: e.estimated1RM })),
-    }), { what: 'session edit' });
+    // updateDoc sets fixed values, so it is safe to repeat and can auto-retry.
+    }), { what: 'session edit', retryKey: `sessionEdit:${sessionId}`, onRetrySuccess: () => draftKey && clearDraft(draftKey) });
     setSaving(false);
-    // Stay in edit mode on failure so the edits are still on screen to retry.
+    // Stay in edit mode on failure so the edits are still on screen to retry
+    // (and the draft stays on the phone).
     if (result !== 'saved') return;
+    if (draftKey) clearDraft(draftKey);
     setSession(prev => ({
       ...prev,
       date: Timestamp.fromDate(parsedDate),
@@ -381,7 +436,7 @@ export default function SessionDetailScreen({ route, navigation }) {
   // ── VIEW MODE ──
   if (!editing) {
     return (
-      <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.dateRow}>
           <Text style={styles.date}>{formatDate(session.date)}</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
@@ -506,6 +561,7 @@ export default function SessionDetailScreen({ route, navigation }) {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         style={styles.container}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 300 }}

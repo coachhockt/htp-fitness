@@ -665,6 +665,7 @@ export default function NewSessionScreen({ route, navigation }) {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         style={styles.container}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 140 }}

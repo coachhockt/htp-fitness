@@ -8,7 +8,7 @@ import { db } from '../../firebase';
 import { collection, query, where, getDocs, doc, getDoc, setDoc, addDoc, Timestamp, orderBy, onSnapshot, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
-import { guardedSave } from '../saveGuard';
+import { guardedSave, saveDraft, loadDraft, clearDraft } from '../saveGuard';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { requestPermissions, scheduleWeeklyReminders, scheduleDateReminder } from '../utils/notifications';
 
@@ -126,6 +126,9 @@ export default function ActivityCalendarScreen({ navigation, route }) {
     fetchSessions();
   }, [year, month, user.uid]);
 
+  // Phone-side copy of the last schedule change, kept until the server confirms it.
+  const scheduleDraftKey = `htp:calendarDraft:${user.uid}:schedule`;
+
   // Fetch schedule
   useEffect(() => {
     async function fetchSchedule() {
@@ -133,6 +136,24 @@ export default function ActivityCalendarScreen({ navigation, route }) {
       const snap = await getDoc(docRef);
       if (snap.exists()) {
         setSchedule(normalizeSchedule(snap.data()));
+      }
+      // If a schedule change never reached the server last time, offer it back.
+      const draft = await loadDraft(scheduleDraftKey);
+      if (draft && draft.days) {
+        Alert.alert(
+          'Resume unsaved schedule?',
+          'A schedule change was saved on this device but never uploaded. Apply and upload it now, or discard it?',
+          [
+            { text: 'Discard', style: 'destructive', onPress: () => clearDraft(scheduleDraftKey) },
+            {
+              text: 'Resume',
+              onPress: () => {
+                setSchedule(normalizeSchedule(draft));
+                saveScheduleData(draft);
+              },
+            },
+          ]
+        );
       }
     }
     fetchSchedule();
@@ -185,7 +206,8 @@ export default function ActivityCalendarScreen({ navigation, route }) {
     if (existingDocId) {
       await guardedSave(
         () => deleteDoc(doc(db, 'savedWorkouts', existingDocId)),
-        { what: 'bookmark removal' }
+        // Deleting is safe to repeat, so it can auto-retry when back online.
+        { what: 'bookmark removal', retryKey: `bookmarkRemove:${existingDocId}` }
       );
       return;
     }
@@ -193,7 +215,10 @@ export default function ActivityCalendarScreen({ navigation, route }) {
     const title = exerciseNames.length > 0
       ? exerciseNames.slice(0, 3).join(', ') + (exerciseNames.length > 3 ? '...' : '')
       : 'Workout';
-    await guardedSave(() => addDoc(collection(db, 'savedWorkouts'), {
+    // Fixed doc id (one bookmark per user + session) with setDoc: repeating it
+    // can never create a duplicate, so it is safe to auto-retry.
+    const bookmarkId = `${user.uid}_${session.id}`;
+    await guardedSave(() => setDoc(doc(db, 'savedWorkouts', bookmarkId), {
       clientId: user.uid,
       type: 'bookmark',
       sessionId: session.id,
@@ -202,7 +227,7 @@ export default function ActivityCalendarScreen({ navigation, route }) {
       assignedBy: null,
       createdAt: serverTimestamp(),
       note: null,
-    }), { what: 'bookmark' });
+    }), { what: 'bookmark', retryKey: `bookmarkAdd:${bookmarkId}` });
   }
 
   const PAGE_SIZE = 10;
@@ -228,7 +253,7 @@ export default function ActivityCalendarScreen({ navigation, route }) {
         { text: 'Delete', style: 'destructive', onPress: async () => {
           await guardedSave(
             () => deleteDoc(doc(db, 'sessions', session.id)),
-            { what: 'session deletion', onRetry: () => confirmDeleteSession(session) }
+            { what: 'session deletion', onRetry: () => confirmDeleteSession(session), retryKey: `sessionDelete:${session.id}` } // deletes are safe to repeat
           );
         } },
       ]
@@ -433,12 +458,17 @@ export default function ActivityCalendarScreen({ navigation, route }) {
 
   async function saveScheduleData(data) {
     const payload = { ...data, updatedAt: new Date().toISOString() };
+    // Keep a copy on the phone until the server confirms.
+    await saveDraft(scheduleDraftKey, payload);
+    // setDoc replaces the whole schedule with a fixed value: safe to repeat, so
+    // it can auto-retry (the newest change replaces any older queued one).
     const result = await guardedSave(
       () => setDoc(doc(db, 'schedules', user.uid), payload),
-      { what: 'schedule change', onRetry: () => saveScheduleData(data) }
+      { what: 'schedule change', onRetry: () => saveScheduleData(data), retryKey: `schedule:${user.uid}`, onRetrySuccess: () => clearDraft(scheduleDraftKey) }
     );
     // Don't set local reminders for a schedule the server never accepted.
     if (result !== 'saved') return;
+    clearDraft(scheduleDraftKey);
     // Attempt notifications separately — don't block schedule save
     try {
       const hasPermission = await requestPermissions();
@@ -480,7 +510,7 @@ export default function ActivityCalendarScreen({ navigation, route }) {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 60 }}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={styles.container} contentContainerStyle={{ paddingBottom: 60 }}>
       {/* Calendar Header */}
       <View style={styles.calHeader}>
         <TouchableOpacity onPress={prevMonth} style={styles.navBtn}>

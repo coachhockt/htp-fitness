@@ -18,6 +18,7 @@ import { getExerciseSuggestions } from '../exercises';
 import { showNoAccess, handledNoAccess } from '../access';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { guardedSave, withTimeout, SAVE_TIMEOUT_MS } from '../saveGuard';
+import { canViewClient, readClientSnap, NoAccessView } from '../ownership';
 
 export default function ClientDetailScreen({ route, navigation }) {
   const { clientId } = route.params;
@@ -29,6 +30,8 @@ export default function ClientDetailScreen({ route, navigation }) {
   const [sessionsInput, setSessionsInput] = useState('');
   const [sessionsSaving, setSessionsSaving] = useState(false);
   const [isAppUser, setIsAppUser] = useState(false);
+  // True when the signed-in user is not allowed to see this client.
+  const [noAccess, setNoAccess] = useState(false);
 
   // On-device backup of an in-progress "sessions remaining" edit, so a save
   // that fails/times out on a bad connection doesn't lose what was typed.
@@ -37,9 +40,16 @@ export default function ClientDetailScreen({ route, navigation }) {
   useEffect(() => {
     async function loadClient() {
       const [clientSnap, userSnap] = await Promise.all([
-        getDoc(doc(db, 'clients', clientId)),
-        getDoc(doc(db, 'users', clientId)),
+        readClientSnap(getDoc(doc(db, 'clients', clientId))),
+        getDoc(doc(db, 'users', clientId)).catch(() => ({ exists: () => false })),
       ]);
+      // Ownership check: only the admin, the client themselves, or the
+      // client's own trainer may see this screen.
+      if (!canViewClient(user, clientSnap.exists() ? clientSnap.data() : null, clientId)) {
+        setNoAccess(true);
+        return;
+      }
+      setNoAccess(false);
       // Linked to an app account iff a users/{clientId} doc exists (clientId is a UID).
       // This is independent of any clients/{uid} doc that editing an app user creates.
       setIsAppUser(userSnap.exists());
@@ -86,6 +96,8 @@ export default function ClientDetailScreen({ route, navigation }) {
   }
 
   useEffect(() => {
+    // Do not load sessions for someone who has no access to this client.
+    if (noAccess) return;
     const q = query(
       collection(db, 'sessions'),
       where('clientId', '==', clientId),
@@ -94,7 +106,7 @@ export default function ClientDetailScreen({ route, navigation }) {
     return onSnapshot(q, (snap) => {
       setSessions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     });
-  }, [clientId]);
+  }, [clientId, noAccess]);
 
   // Exercise names this client has logged before — used to rank Assign Workout suggestions.
   const pastExercises = useMemo(() => {
@@ -287,9 +299,12 @@ export default function ClientDetailScreen({ route, navigation }) {
 
   const name = client?.name || route.params?.name || 'Client';
 
+  if (noAccess) return <NoAccessView />;
+
   return (
     <View style={styles.container}>
       <FlatList
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         data={recentSessions}
         keyExtractor={item => item.id}
         ListHeaderComponent={

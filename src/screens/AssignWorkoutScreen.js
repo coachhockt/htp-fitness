@@ -1,18 +1,18 @@
-import React, { useState, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   View, Text, ScrollView, TextInput, TouchableOpacity,
   StyleSheet, Alert, KeyboardAvoidingView, Platform, BackHandler,
   Modal, Pressable, Dimensions,
 } from 'react-native';
 import { db } from '../../firebase';
-import { collection, addDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
+import { collection, doc, setDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { COLORS, FONTS, TYPE, RADIUS } from '../theme';
 import { estimate1RM, exerciseKey, titleCaseExercise, genSupersetGroupId, getSupersetLabel, cleanupOrphanGroups, moveExerciseInList } from '../utils';
 import { Ionicons } from '@expo/vector-icons';
 import { getExerciseSuggestions } from '../exercises';
 import { showNoAccess } from '../access';
-import { guardedSave } from '../saveGuard';
+import { guardedSave, saveDraft, loadDraft, clearDraft } from '../saveGuard';
 
 const POPUP_SCROLL_MAX = Math.round(Dimensions.get('window').height * 0.6);
 
@@ -152,6 +152,53 @@ export default function AssignWorkoutScreen({ route, navigation }) {
   const [lastSetsModal, setLastSetsModal] = useState(null); // { name, date, sets, unit }
   const [noteInput, setNoteInput] = useState('');
 
+  // --- Draft: keep what was typed on this device until the save is confirmed.
+  // The workout gets ONE fixed doc id (stored in the draft), so saving again
+  // or auto-retrying overwrites the same workout instead of duplicating it.
+  const draftKey = `htp:assignDraft:${user.uid}:${clientId}`;
+  const docIdRef = useRef(null);
+  const savedRef = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
+
+  // On open: offer to resume an unsent draft for this client.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const draft = await loadDraft(draftKey);
+      if (!cancelled && draft && Array.isArray(draft.exercises) && draft.exercises.length > 0) {
+        Alert.alert(
+          'Resume unsent workout?',
+          'You have an assigned workout for this client that was never sent. Resume it, or discard and start fresh?',
+          [
+            { text: 'Discard', style: 'destructive', onPress: () => { clearDraft(draftKey); setHydrated(true); } },
+            {
+              text: 'Resume',
+              onPress: () => {
+                if (draft.docId) docIdRef.current = draft.docId;
+                setTitle(draft.title || '');
+                setNote(draft.note || '');
+                setExercises(draft.exercises);
+                setHydrated(true);
+              },
+            },
+          ],
+          { cancelable: false }
+        );
+        return;
+      }
+      if (!cancelled) setHydrated(true);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Autosave the draft whenever it changes (not after a confirmed save).
+  useEffect(() => {
+    if (!hydrated || savedRef.current) return;
+    if (exercises.length === 0 && !title.trim() && !note.trim()) { clearDraft(draftKey); return; }
+    if (!docIdRef.current) docIdRef.current = doc(collection(db, 'savedWorkouts')).id;
+    saveDraft(draftKey, { docId: docIdRef.current, title, note, exercises });
+  }, [title, note, exercises, hydrated]);
+
   useEffect(() => {
     async function loadPast() {
       const q = query(collection(db, 'sessions'), where('clientId', '==', clientId));
@@ -244,7 +291,7 @@ export default function AssignWorkoutScreen({ route, navigation }) {
       'Save Workout?',
       'You have an unsaved workout. Do you want to save before leaving?',
       [
-        { text: 'Discard', style: 'destructive', onPress: () => navigation.goBack() },
+        { text: 'Discard', style: 'destructive', onPress: () => { savedRef.current = true; clearDraft(draftKey); navigation.goBack(); } },
         { text: 'Stay', style: 'cancel' },
         { text: 'Save', onPress: () => saveAssignedWorkout() },
       ]
@@ -436,7 +483,9 @@ export default function AssignWorkoutScreen({ route, navigation }) {
     }
 
     setSaving(true);
-    const result = await guardedSave(() => addDoc(collection(db, 'savedWorkouts'), {
+    // Fixed doc id + setDoc = safe to repeat, so it is also safe to auto-retry.
+    if (!docIdRef.current) docIdRef.current = doc(collection(db, 'savedWorkouts')).id;
+    const payload = {
       clientId,
       type: 'assigned',
       sessionId: null,
@@ -445,12 +494,21 @@ export default function AssignWorkoutScreen({ route, navigation }) {
       assignedBy: user.uid,
       createdAt: serverTimestamp(),
       note: note.trim() || null,
-    }), { what: 'assigned workout' });
+    };
+    const workoutRef = doc(db, 'savedWorkouts', docIdRef.current);
+    const result = await guardedSave(() => setDoc(workoutRef, payload), {
+      what: 'assigned workout',
+      retryKey: `assign:${docIdRef.current}`,
+      onRetrySuccess: () => clearDraft(draftKey), // retry landed later: drop the draft
+    });
     // Stay on the editor unless it actually landed, so the work isn't lost.
+    // (The draft stays on the phone in that case.)
     if (result !== 'saved') {
       setSaving(false);
       return;
     }
+    savedRef.current = true;
+    clearDraft(draftKey);
     navigation.goBack();
     Alert.alert('Assigned', `Workout assigned to ${name}.`);
   }
@@ -458,6 +516,7 @@ export default function AssignWorkoutScreen({ route, navigation }) {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
+        contentInsetAdjustmentBehavior="automatic" // iOS: leave room under the floating header
         style={styles.container}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 60 }}
