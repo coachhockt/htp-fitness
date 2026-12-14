@@ -3,7 +3,7 @@
     "name": "HTP Fitness",
     "slug": "htp-fitness",
     "scheme": "htp-fitness",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -16,8 +16,17 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.htp.fitness",
+      "usesAppleSignIn": true,
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLSchemes": [
+              "com.googleusercontent.apps.196650596292-iviusgip3fkt106hlq4v1f5d0trrfbuh",
+              "com.googleusercontent.apps.826582772513-850lrjq8qnjvm0rt5q89tgt6nve9annm"
+            ]
+          }
+        ]
       },
       "buildNumber": "7"
     },
@@ -34,6 +43,7 @@
       "expo-asset",
       "expo-font",
       "expo-web-browser",
+      "expo-apple-authentication",
       "@react-native-community/datetimepicker",
       "expo-secure-store",
       "expo-notifications",
